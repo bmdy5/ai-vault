@@ -86,6 +86,22 @@ ai-vault restore --yes personal/deepseek/OLD_API_KEY
 
 所有选择会先一起校验；选到有效 key、未知路径、重复项或恢复会覆盖现有值时，整批拒绝。`prune --confirm` 也可跟条目列表只删指定项。删除前在 vault 目录的 `backups/` 保存权限 0600 的备份，之后在同一次原子写入中保存回收站和删除标记。回收站默认保留 30 天，到期后禁止恢复，在下次清理写入时移除过期内容；删除标记长期保留。备份不会自动到期，需要用户自行管理。恢复后状态为 `unknown`，需重新检测。原有 `delete` 也会备份并写入回收站/删除标记。
 
+### 归档暂时不用的凭据
+
+归档保留原值和分组/服务/名称路径，`get KEY` 仍可读取；不会进入回收站或产生删除标记。`archive` / `unarchive` 至少指定一个筛选条件（`--group`、`--service` 或 `KEY`），多个条件取交集，同名 KEY 可匹配多个服务。修改前自动备份，不需终端确认；同步启动凭据始终排除。
+
+```sh
+ai-vault archive --group personal --service openai --reason "暂时停用"
+ai-vault archive OLD_API_KEY
+ai-vault list --archived               # 只看归档项，带 [archived] 标记
+ai-vault list --all                    # 活跃和归档项；与 --archived 互斥
+ai-vault unarchive OLD_API_KEY         # 也支持 --group / --service
+```
+
+默认 `list` 隐藏归档项，并提示当前筛选范围内的隐藏数量。`check` / `prune` 默认跳过归档项，即使指定分组或路径也一样；需要时加 `--include-archived`。重复归档已归档项不改时间或原因；取消归档会移除 `archived`、`archived_at` 和 `archive_reason`。
+
+归档字段完整随加密快照保存，仍按现有元数据冲突规则处理：两台设备的归档状态或原因不同，会停止同步，需在真实终端用 `ai-vault-sync resolve KEY --use local|cloud` 选择来源，避免旧副本静默覆盖归档状态。
+
 ### 探测配置与安全边界
 
 配置位于 [`ai_vault_data/probes.json`](ai_vault_data/probes.json)，可用 `check --probes /path/to/probes.json` 选择**受信任**的自定义配置。地址、认证头、服务名模式、条目名模式、可选前缀和响应规则都在文件里；占位符 `{key}` 只在请求时替换。URL 中的 key 会编码。配置能决定凭据发往哪里，不要使用未经核对的来源或写入/生成接口。`POST` 仅为 Linear 的只读 GraphQL 查询使用。

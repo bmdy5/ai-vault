@@ -184,6 +184,8 @@ def merge_records(local: dict, remote: dict) -> tuple[dict, dict, dict]:
         if deletion:
             winner = (a if ae.get('_deleted_at') == deletion else b) if deletion >= restoration else (a if ae.get('_restored_at') == restoration else b)
         else:
+            # Archive fields are ordinary entry metadata, never deletion markers.
+            # Keep them in conflict comparison so a stale copy cannot erase them.
             ignored = {'status', 'last_checked', '_restored_at'}
             if {k:v for k,v in ae.items() if k not in ignored} != {k:v for k,v in be.items() if k not in ignored}:
                 raise SyncError('存在冲突，未覆盖任何值：' + path[2] + '；请在真实终端使用 resolve 选择来源。')

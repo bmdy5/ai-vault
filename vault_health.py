@@ -108,12 +108,13 @@ def request(probe, value):
     return int(status), body
 
 
-def check(vault, group=None, service=None, probes_path=None):
+def check(vault, group=None, service=None, probes_path=None, include_archived=False):
     probes = json.loads(Path(probes_path).read_text() if probes_path else files('ai_vault_data').joinpath('probes.json').read_text())
     data = vault.load_vault()
     results, started = [], {}
     for g,s,n,entry in vault.iter_entries(data):
-        if n in BOOTSTRAP or (group and g != group) or (service and s != service):
+        if (n in BOOTSTRAP or (group and g != group) or (service and s != service)
+                or (entry.get('archived') and not include_archived)):
             continue
         value = str(entry['value'])
         probe = next((p for p in probes if any(fnmatch.fnmatchcase(s.lower(), alias) for alias in p['services']) and
@@ -168,9 +169,10 @@ def print_table(rows, secrets=()):
         print('| ' + ' | '.join(safe(v).replace('|', '\\|').replace('\n', ' ').replace('\r', ' ') for v in values) + ' |')
 
 
-def candidates(vault, data):
+def candidates(vault, data, include_archived=False):
     return [{'path': [g,s,n], 'key': masked(e['value']), 'status': e['status'], 'last_checked': e.get('last_checked','')}
-            for g,s,n,e in vault.iter_entries(data) if n not in BOOTSTRAP and e.get('status') in {'invalid','expired'}]
+            for g,s,n,e in vault.iter_entries(data) if n not in BOOTSTRAP and e.get('status') in {'invalid','expired'}
+            and (include_archived or not e.get('archived'))]
 
 
 def confirmed(vault, paths, selected, yes, interactive):
@@ -219,9 +221,9 @@ def delete_paths(data, paths, retention_days=30):
     meta['trash'] = {k:v for k,v in trash.items() if v['expires_at'] > now()}
 
 
-def prune(vault, selected, yes=False, interactive=False):
+def prune(vault, selected, yes=False, interactive=False, include_archived=False):
     data = vault.load_vault()
-    rows = candidates(vault, data)
+    rows = candidates(vault, data, include_archived)
     print_table(rows, [str(e[3]["value"]) for e in vault.iter_entries(data)])
     paths = confirmed(vault, [r['path'] for r in rows], selected, yes, interactive)
     if not paths:

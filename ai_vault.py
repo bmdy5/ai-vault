@@ -119,6 +119,13 @@ def cmd_init(args) -> None:
 
 def cmd_list(args) -> None:
     data = load_vault()
+    secrets = sorted({str(e[3]['value']) for e in iter_entries(data) if str(e[3]['value'])}, key=len, reverse=True)
+
+    def emit(text):
+        for secret in secrets:
+            text = text.replace(secret, '[redacted]')
+        print(text)
+
     entries = [entry for entry in iter_entries(data)
                if entry[2] not in {"VAULT_SYNC_DEVICE_TOKEN", "VAULT_SYNC_ENCRYPTION_KEY"}]
     service_filter = args.service or args.category
@@ -127,19 +134,63 @@ def cmd_list(args) -> None:
         entries = [e for e in entries if e[1] == service_filter]
     if group_filter:
         entries = [e for e in entries if e[0] == group_filter]
+    archived_count = sum(bool(e[3].get("archived")) for e in entries)
+    if args.archived:
+        entries = [e for e in entries if e[3].get("archived")]
+    elif not args.all:
+        entries = [e for e in entries if not e[3].get("archived")]
     if not entries:
-        print("（仓库为空或无匹配项）")
-        return
-    print(f"📋 ai-vault 共 {len(entries)} 条配置（value 已脱敏）：\n")
+        emit("（仓库为空或无匹配项）")
+    else:
+        emit(f"📋 ai-vault 共 {len(entries)} 条配置（value 已脱敏）：\n")
     current = None
     for group, service, key, entry in sorted(entries):
         if (group, service) != current:
-            print(f"  [{group} / {service}]")
+            emit(f"  [{group} / {service}]")
             current = (group, service)
-        print(f"    {key:36s} {mask(str(entry.get('value', '')))}  [{entry.get('status', 'unchecked')}] {entry.get('last_checked', '')}")
+        archived = " [archived]" if entry.get("archived") else ""
+        emit(f"    {key:36s} {mask(str(entry.get('value', '')))}  [{entry.get('status', 'unchecked')}]{archived} {entry.get('last_checked', '')}")
         if entry.get("description"):
-            print(f"    {'':36s} {entry['description']}")
-    print(f"\n共 {len(entries)} 条。取明文：ai-vault get <key>")
+            emit(f"    {'':36s} {entry['description']}")
+    if entries:
+        emit(f"\n共 {len(entries)} 条。取明文：ai-vault get <key>")
+    if archived_count and not args.archived and not args.all:
+        emit(f"Hidden: {archived_count} archived entries. View: ai-vault list --archived / ai-vault list --all")
+
+
+def cmd_archive(args) -> None:
+    """Toggle archive metadata without changing credentials or their paths."""
+    import vault_health as health
+    if not (args.group or args.service or args.key):
+        die("archive/unarchive requires at least one target filter: --group, --service, or KEY.")
+    data = load_vault()
+    unarchive = args.cmd == "unarchive"
+    changed = 0
+    stamp = health.now()
+    for group, service, key, entry in iter_entries(data):
+        if (key in health.BOOTSTRAP or (args.group and group != args.group)
+                or (args.service and service != args.service) or (args.key and key != args.key)):
+            continue
+        if unarchive:
+            fields = ("archived", "archived_at", "archive_reason")
+            if not any(field in entry for field in fields):
+                continue
+            for field in fields:
+                entry.pop(field, None)
+        else:
+            if entry.get("archived"):
+                continue
+            entry.update(archived=True, archived_at=stamp)
+            if args.reason is not None:
+                entry["archive_reason"] = args.reason
+            else:
+                entry.pop("archive_reason", None)
+        changed += 1
+    if changed:
+        health.backup(sys.modules[__name__])
+        save_vault(data)
+    action = "Unarchived" if unarchive else "Archived"
+    print(f"{action} {changed} entries; credential values and paths preserved.")
 
 
 def cmd_get(args) -> None:
@@ -246,7 +297,19 @@ def main() -> None:
     p_list.add_argument("--service", default=None)
     p_list.add_argument("--category", default=None, help="--service 的旧别名")
     p_list.add_argument("--project", default=None, help="--group 的旧别名")
+    visibility = p_list.add_mutually_exclusive_group()
+    visibility.add_argument("--archived", action="store_true", help="只显示归档项")
+    visibility.add_argument("--all", action="store_true", help="显示活跃和归档项")
     p_list.set_defaults(func=cmd_list)
+
+    for command in ("archive", "unarchive"):
+        p = sub.add_parser(command, help="可逆归档或取消归档（先自动备份，不改值和路径）")
+        p.add_argument("--group")
+        p.add_argument("--service")
+        p.add_argument("key", nargs="?")
+        if command == "archive":
+            p.add_argument("--reason")
+        p.set_defaults(func=cmd_archive)
 
     p_get = sub.add_parser("get", help="取某个 key 的明文值")
     p_get.add_argument("key")
@@ -278,12 +341,14 @@ def main() -> None:
     p.add_argument("--group")
     p.add_argument("--service")
     p.add_argument("--probes", type=Path, help="受信任的自定义只读探测 JSON")
-    p.set_defaults(func=lambda a: health.check(sys.modules[__name__], a.group, a.service, a.probes))
+    p.add_argument("--include-archived", action="store_true", help="包含归档项")
+    p.set_defaults(func=lambda a: health.check(sys.modules[__name__], a.group, a.service, a.probes, a.include_archived))
     p = sub.add_parser("prune", help="默认预览 invalid/expired；确认后移入回收站")
     p.add_argument("entries", nargs="*", help="完整 group/service/name 路径")
     p.add_argument("--yes", action="store_true")
     p.add_argument("--confirm", action="store_true", help="在真实终端交互确认")
-    p.set_defaults(func=lambda a: health.prune(sys.modules[__name__], a.entries, a.yes, a.confirm))
+    p.add_argument("--include-archived", action="store_true", help="包含归档项")
+    p.set_defaults(func=lambda a: health.prune(sys.modules[__name__], a.entries, a.yes, a.confirm, a.include_archived))
     p = sub.add_parser("restore", help="从30天回收站恢复，不覆盖已有项")
     p.add_argument("entries", nargs="+", help="完整 group/service/name 路径")
     p.add_argument("--yes", action="store_true")
